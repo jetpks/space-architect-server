@@ -152,6 +152,39 @@ module ActionTestHelper
     parse_json(body).dig("props", "flash") || {}
   end
 
+  def get_stream(path, extra_env: {})
+    env = Rack::MockRequest.env_for(path, "REQUEST_METHOD" => "GET")
+    env["HTTP_COOKIE"] = @session_cookie if @session_cookie
+    env.merge!(extra_env)
+    app.call(env)
+  end
+
+  def collect_sse_chunks(body, timeout: 5)
+    chunks = []
+    mock_stream = MockStream.new(chunks)
+    Sync do |task|
+      task.with_timeout(timeout) do
+        body.call(mock_stream)
+      end
+    rescue Async::TimeoutError
+    end
+    chunks
+  end
+
+  class MockStream
+    def initialize(chunks)
+      @chunks = chunks
+    end
+
+    def <<(data)
+      @chunks << data
+      self
+    end
+
+    def close(error = nil)
+    end
+  end
+
   private
 
   def flatten_params(hash, prefix = nil)

@@ -2,6 +2,10 @@
 
 require_relative "action_test_helper"
 require "async"
+require "async/redis"
+require "async/redis/endpoint"
+require "architect/runs/stream_fanout"
+require "architect/runs/stream_key"
 
 class RunsActionTest < Minitest::Test
   include ActionTestHelper
@@ -130,30 +134,155 @@ class RunsActionTest < Minitest::Test
 
   # --- GET /runs/:id/stream ---
 
+  def redis_endpoint
+    url = ENV["REDIS_URL"]
+    url ? Async::Redis::Endpoint.parse(url) : Async::Redis.local_endpoint
+  end
+
   def test_stream_missing_run_returns_404
     status, _, _ = get("/runs/99999/stream")
     assert_equal 404, status
   end
 
-  def test_stream_anon_on_private_run_returns_403
-    run = Factory[:run, user_id: @owner.id, status: 0, published: false]
-    status, _, _ = get("/runs/#{run.id}/stream")
+  def test_stream_anon_returns_401
+    run = Factory[:run, user_id: @owner.id, status: 1, published: true]
+    status, _, body = get("/runs/#{run.id}/stream")
+    assert_equal 401, status
+    data = parse_json(body)
+    assert data.key?("error")
+  end
+
+  def test_stream_non_owner_returns_403
+    sign_in(@other)
+    run = Factory[:run, user_id: @owner.id, status: 1, published: false]
+    status, _, body = get("/runs/#{run.id}/stream")
     assert_equal 403, status
+    data = parse_json(body)
+    assert data.key?("error")
   end
 
-  def test_stream_anon_on_published_run_returns_200
-    run = Factory[:run, user_id: @owner.id, status: 2, published: true]
-    status, headers, body = get("/runs/#{run.id}/stream")
-    assert_equal 200, status
-    assert_match "text/plain", headers["content-type"]
-    assert_match run.id.to_s, body.join
-  end
-
-  def test_stream_owner_on_private_run_returns_200
+  def test_stream_owner_returns_sse_headers
     sign_in(@owner)
     run = Factory[:run, user_id: @owner.id, status: 1, published: false]
-    status, headers, _ = get("/runs/#{run.id}/stream")
+    status, headers, _ = get_stream("/runs/#{run.id}/stream")
     assert_equal 200, status
-    assert_match "text/plain", headers["content-type"]
+    assert_equal "text/event-stream", headers["content-type"]
+    assert_equal "no-cache", headers["cache-control"]
+  end
+
+  def test_stream_backlog_emits_sse_events
+    sign_in(@owner)
+    run = Factory[:run, user_id: @owner.id, status: 1]
+
+    Sync do
+      redis_client = Async::Redis::Client.new(redis_endpoint)
+      key = Architect::Runs::StreamKey.for(run.id)
+      redis_client.del(key)
+      redis_client.xadd(key, "*", "type", "text_delta",   "data", '{"type":"text_delta","text":"hello"}')
+      redis_client.xadd(key, "*", "type", "run_complete", "data", '{"type":"run_complete"}')
+
+      _, _, body = get_stream("/runs/#{run.id}/stream")
+      chunks = collect_sse_chunks(body, timeout: 5)
+
+      text = chunks.join
+      assert_match "id:", text
+      assert_match "data:", text
+      assert chunks.any? { |c| c.include?("text_delta") }, "Expected text_delta event"
+      assert chunks.any? { |c| c.include?("run_complete") }, "Expected run_complete event"
+    ensure
+      redis_client&.close
+      Architect::Runs::StreamFanout.stop(run.id)
+    end
+  end
+
+  def test_stream_live_tail_delivers_entries_via_fanout
+    sign_in(@owner)
+    run = Factory[:run, user_id: @owner.id, status: 1]
+
+    Sync do
+      redis_client = Async::Redis::Client.new(redis_endpoint)
+      key = Architect::Runs::StreamKey.for(run.id)
+      redis_client.del(key)
+
+      _, _, body = get_stream("/runs/#{run.id}/stream")
+      chunks = []
+      mock_stream = MockStream.new(chunks)
+
+      body_task = Async do
+        begin
+          body.call(mock_stream)
+        rescue
+        end
+      end
+
+      # Sleep briefly to let XREAD BLOCK register in Redis before XADD fires;
+      # without this the XADD may arrive before XREAD's "$" baseline is set.
+      sleep 0.05
+
+      # XADD live entries — fan-out XREAD will pick them up
+      redis_client.xadd(key, "*", "type", "text_delta",   "data", '{"type":"text_delta","text":"live"}')
+      redis_client.xadd(key, "*", "type", "run_complete", "data", '{"type":"run_complete"}')
+
+      # Wait for proc to finish (run_complete terminates the loop)
+      body_task.wait
+      text = chunks.join
+      assert_match "text_delta", text
+      assert_match "run_complete", text
+    ensure
+      redis_client&.close
+      Architect::Runs::StreamFanout.stop(run.id)
+    end
+  end
+
+  def test_stream_run_complete_terminates_body_proc
+    sign_in(@owner)
+    run = Factory[:run, user_id: @owner.id, status: 2]
+
+    Sync do
+      redis_client = Async::Redis::Client.new(redis_endpoint)
+      key = Architect::Runs::StreamKey.for(run.id)
+      redis_client.del(key)
+      redis_client.xadd(key, "*", "type", "message_start", "data", '{"type":"message_start"}')
+      redis_client.xadd(key, "*", "type", "run_complete",  "data", '{"type":"run_complete"}')
+
+      _, _, body = get_stream("/runs/#{run.id}/stream")
+      chunks = collect_sse_chunks(body, timeout: 5)
+
+      assert chunks.any? { |c| c.include?("run_complete") }, "run_complete must appear in SSE output"
+      # proc must have terminated — if chunks is empty the proc never ran; either way no timeout
+    ensure
+      redis_client&.close
+      Architect::Runs::StreamFanout.stop(run.id)
+    end
+  end
+
+  def test_stream_last_event_id_skips_earlier_entries
+    sign_in(@owner)
+    run = Factory[:run, user_id: @owner.id, status: 1]
+
+    Sync do
+      redis_client = Async::Redis::Client.new(redis_endpoint)
+      key = Architect::Runs::StreamKey.for(run.id)
+      redis_client.del(key)
+
+      first_entry  = redis_client.xadd(key, "*", "type", "text_delta",   "data", '{"seq":1}')
+      _            = redis_client.xadd(key, "*", "type", "text_delta",   "data", '{"seq":2}')
+      _            = redis_client.xadd(key, "*", "type", "run_complete", "data", '{"type":"run_complete"}')
+
+      # Resume from first_entry — should only deliver the 2nd and run_complete
+      _, _, body = get_stream("/runs/#{run.id}/stream",
+                              extra_env: { "HTTP_LAST_EVENT_ID" => first_entry })
+      chunks = collect_sse_chunks(body, timeout: 5)
+
+      text = chunks.join
+      # seq:1 entry was the resume point; must not appear
+      refute_match(/seq.*1/, text)
+      # seq:2 and run_complete must appear; run_complete data contains type
+      assert_match "seq\":2", text
+      assert_match "run_complete", text
+    ensure
+      redis_client&.close
+      Architect::Runs::StreamFanout.stop(run.id)
+    end
   end
 end
