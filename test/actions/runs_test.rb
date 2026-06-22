@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "action_test_helper"
+require "async"
 
 class RunsActionTest < Minitest::Test
   include ActionTestHelper
@@ -70,15 +71,21 @@ class RunsActionTest < Minitest::Test
     assert data.key?("error")
   end
 
-  def test_ingest_owner_returns_202_with_live_json
+  MINIMAL_JSONL = "{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"/test\",\"session_id\":\"test\",\"tools\":[],\"model\":\"test\"}\n"
+  FIXTURE_JSONL = File.read(File.join(__dir__, "..", "fixtures", "files", "claude_code_stream_text.jsonl"))
+
+  def test_ingest_owner_with_jsonl_body_returns_202_and_events
     sign_in(@owner)
     run = Factory[:run, user_id: @owner.id, status: 0]
-    status, headers, body = post("/runs/#{run.id}/ingest")
-    assert_equal 202, status
-    assert_equal "application/json; charset=utf-8", headers["content-type"]
-    data = parse_json(body)
-    assert_equal run.id, data["id"]
-    assert_equal "live", data["status"]
+    Sync do
+      status, headers, body = post_raw("/runs/#{run.id}/ingest", body: FIXTURE_JSONL)
+      assert_equal 202, status
+      assert_equal "application/json; charset=utf-8", headers["content-type"]
+      data = parse_json(body)
+      assert_equal run.id, data["id"]
+      assert data["events"] > 0, "Expected events > 0"
+      assert_equal "complete", data["status"]
+    end
   end
 
   def test_ingest_transitions_run_status_from_pending_to_live
@@ -86,7 +93,39 @@ class RunsActionTest < Minitest::Test
     run = Factory[:run, user_id: @owner.id, status: 0]
     post("/runs/#{run.id}/ingest")
     updated = @runs_repo.by_pk(run.id)
-    assert_equal :live, updated.status, "run status must be :live after ingest"
+    refute_equal :pending, updated.status, "run status must not remain :pending after ingest"
+  end
+
+  def test_ingest_with_result_line_transitions_run_to_complete
+    sign_in(@owner)
+    run = Factory[:run, user_id: @owner.id, status: 0]
+    Sync do
+      post_raw("/runs/#{run.id}/ingest", body: FIXTURE_JSONL)
+    end
+    updated = @runs_repo.by_pk(run.id)
+    assert_equal :complete, updated.status, "run status must be :complete when fixture contains result line"
+  end
+
+  def test_ingest_empty_body_returns_202_live_zero_events
+    sign_in(@owner)
+    run = Factory[:run, user_id: @owner.id, status: 0]
+    status, _, body = post("/runs/#{run.id}/ingest")
+    assert_equal 202, status
+    data = parse_json(body)
+    assert_equal 0, data["events"]
+    assert_equal "live", data["status"]
+  end
+
+  def test_ingest_minimal_body_streams_run_init_event
+    sign_in(@owner)
+    run = Factory[:run, user_id: @owner.id, status: 0]
+    Sync do
+      status, _, body = post_raw("/runs/#{run.id}/ingest", body: MINIMAL_JSONL)
+      assert_equal 202, status
+      data = parse_json(body)
+      assert_equal 1, data["events"]
+      assert_equal "live", data["status"]
+    end
   end
 
   # --- GET /runs/:id/stream ---
