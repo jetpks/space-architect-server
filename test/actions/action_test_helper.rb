@@ -99,7 +99,7 @@ module ActionTestHelper
     conn = Architect::App["db.gateway"].connection
     Faker::Internet.unique.clear
     Faker::Number.unique.clear
-    [:annotations, :conversation_shares, :messages, :conversations, :users].each { |t| conn[t].delete }
+    [:annotations, :conversation_shares, :messages, :conversations, :runs, :users].each { |t| conn[t].delete }
   end
 
   # Establish a signed-in session via the real OmniAuth callback stack.
