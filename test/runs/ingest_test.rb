@@ -6,6 +6,7 @@ require "async/redis"
 require "async/redis/endpoint"
 require "stringio"
 require "architect/runs/ingest"
+require "architect/runs/persistor"
 require "architect/runs/stream_key"
 
 class IngestTest < Minitest::Test
@@ -130,6 +131,45 @@ class IngestTest < Minitest::Test
       refute_nil data_idx, "Expected 'data' field"
       parsed = JSON.parse(fields[data_idx + 1])
       assert_equal "run_init", parsed["type"]
+    end
+  end
+
+  # --- Persistor integration ---
+
+  def test_ingest_with_persistor_creates_conversation
+    run = Factory[:run, user_id: @user.id, status: 0]
+    with_redis do |redis|
+      conversations_repo = Architect::App["repos.conversations_repo"]
+      messages_repo      = Architect::App["repos.messages_repo"]
+      persistor = Architect::Runs::Persistor.new(conversations_repo, messages_repo)
+      Architect::Runs::Ingest.new(redis, persistor: persistor).call(run, StringIO.new(FIXTURE))
+      refute_nil persistor.conversation_id
+      conv = conversations_repo.by_pk(persistor.conversation_id)
+      refute_nil conv
+      assert_equal run.user_id, conv.user_id
+    end
+  end
+
+  def test_ingest_with_persistor_persists_messages
+    run = Factory[:run, user_id: @user.id, status: 0]
+    with_redis do |redis|
+      conversations_repo = Architect::App["repos.conversations_repo"]
+      messages_repo      = Architect::App["repos.messages_repo"]
+      persistor = Architect::Runs::Persistor.new(conversations_repo, messages_repo)
+      Architect::Runs::Ingest.new(redis, persistor: persistor).call(run, StringIO.new(FIXTURE))
+      msgs = messages_repo.for_conversation(persistor.conversation_id)
+      assert msgs.length > 0, "Expected at least one message persisted"
+      roles = msgs.map(&:role).uniq
+      assert_includes roles, "assistant"
+    end
+  end
+
+  def test_ingest_without_persistor_still_works
+    run = Factory[:run, user_id: @user.id, status: 0]
+    with_redis do |redis|
+      result = Architect::Runs::Ingest.new(redis).call(run, StringIO.new(FIXTURE))
+      assert_equal :complete, result[:status]
+      assert result[:events] > 0
     end
   end
 end

@@ -285,4 +285,39 @@ class RunsActionTest < Minitest::Test
       Architect::Runs::StreamFanout.stop(run.id)
     end
   end
+
+  def test_stream_db_fallback_replays_messages_when_redis_expired
+    sign_in(@owner)
+    conversations_repo = Architect::App["repos.conversations_repo"]
+    messages_repo      = Architect::App["repos.messages_repo"]
+
+    conv = conversations_repo.create(
+      user_id: @owner.id, status: 0, published: false,
+      created_at: Time.now, updated_at: Time.now
+    )
+    messages_repo.create(
+      conversation_id: conv.id, role: "assistant",
+      content: [{ "type" => "text", "text" => "hello from db" }],
+      position: 0, published: false,
+      created_at: Time.now, updated_at: Time.now
+    )
+
+    run = Factory[:run, user_id: @owner.id, status: 2, conversation_id: conv.id]
+
+    Sync do
+      redis_client = Async::Redis::Client.new(redis_endpoint)
+      key = Architect::Runs::StreamKey.for(run.id)
+      redis_client.del(key)
+
+      _, _, body = get_stream("/runs/#{run.id}/stream")
+      chunks = collect_sse_chunks(body, timeout: 5)
+
+      text = chunks.join
+      assert_match "run_complete", text
+      assert_match "hello from db", text
+    ensure
+      redis_client&.close
+      Architect::Runs::StreamFanout.stop(run.id)
+    end
+  end
 end

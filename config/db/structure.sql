@@ -163,7 +163,8 @@ CREATE TABLE public.runs (
     session_id text,
     published boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone NOT NULL,
-    updated_at timestamp with time zone NOT NULL
+    updated_at timestamp with time zone NOT NULL,
+    conversation_id bigint
 );
 
 
@@ -370,6 +371,13 @@ CREATE INDEX index_messages_on_published ON public.messages USING btree (publish
 
 
 --
+-- Name: index_runs_on_conversation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_runs_on_conversation_id ON public.runs USING btree (conversation_id);
+
+
+--
 -- Name: index_runs_on_published; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -446,6 +454,14 @@ ALTER TABLE ONLY public.messages
 
 
 --
+-- Name: runs runs_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.runs
+    ADD CONSTRAINT runs_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.conversations(id) ON DELETE SET NULL;
+
+
+--
 -- Name: runs runs_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -463,4 +479,5 @@ SET search_path TO "$user", public;
 INSERT INTO schema_migrations (filename) VALUES
 ('20260614000000_create_domain_tables.rb'),
 ('20260617000000_add_source_file_data_to_conversations.rb'),
-('20260622000000_create_runs.rb');
+('20260622000000_create_runs.rb'),
+('20260623000000_add_conversation_id_to_runs.rb');
