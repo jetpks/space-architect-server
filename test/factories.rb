@@ -54,3 +54,11 @@ Factory.define(:conversation_share) do |f|
   f.created_at   { Time.now }
   f.updated_at   { Time.now }
 end
+
+Factory.define(:run) do |f|
+  f.association(:user)
+  f.status    { 0 }
+  f.published { false }
+  f.created_at { Time.now }
+  f.updated_at { Time.now }
+end
