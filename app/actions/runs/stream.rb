@@ -11,14 +11,14 @@ module Architect
           halt_not_found(res) unless run
 
           user = current_user(req)
-          unless user
-            res.content_type = JSON_CONTENT_TYPE
-            halt 401, JSON.generate(error: "Sign in required.")
-          end
 
           unless run.visible_to?(user)
             res.content_type = JSON_CONTENT_TYPE
-            halt 403, JSON.generate(error: "Not authorized.")
+            if user
+              halt 403, JSON.generate(error: "Not authorized.")
+            else
+              halt 401, JSON.generate(error: "Sign in required.")
+            end
           end
 
           res.status = 200

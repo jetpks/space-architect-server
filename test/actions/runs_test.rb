@@ -145,11 +145,18 @@ class RunsActionTest < Minitest::Test
   end
 
   def test_stream_anon_returns_401
-    run = Factory[:run, user_id: @owner.id, status: 1, published: true]
+    run = Factory[:run, user_id: @owner.id, status: 1, published: false]
     status, _, body = get("/runs/#{run.id}/stream")
     assert_equal 401, status
     data = parse_json(body)
     assert data.key?("error")
+  end
+
+  def test_stream_anon_on_published_returns_200
+    run = Factory[:run, user_id: @owner.id, status: 1, published: true]
+    status, headers, _ = get_stream("/runs/#{run.id}/stream")
+    assert_equal 200, status
+    assert_equal "text/event-stream", headers["content-type"]
   end
 
   def test_stream_non_owner_returns_403
