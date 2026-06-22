@@ -1,0 +1,254 @@
+import { describe, expect, it } from 'vitest'
+import { initialState, mergedMessages, reduce } from '@/lib/sse-reducer'
+import type { SSEEvent, SSEState } from '@/lib/sse-reducer'
+
+function applyAll(events: SSEEvent[]): SSEState {
+  return events.reduce(reduce, initialState)
+}
+
+// --- run_init ---
+
+describe('reduce — run_init', () => {
+  it('sets status to live', () => {
+    const state = reduce(initialState, { type: 'run_init' })
+    expect(state.status).toBe('live')
+  })
+})
+
+// --- message lifecycle ---
+
+describe('reduce — message_start / message_complete', () => {
+  it('creates a message on message_start', () => {
+    const state = reduce(initialState, {
+      type: 'message_start',
+      role: 'assistant',
+      model: 'claude-3',
+      message_id: 'msg-1',
+    })
+    expect(state.messages).toHaveLength(1)
+    expect(state.messages[0].role).toBe('assistant')
+    expect(state.messages[0].model).toBe('claude-3')
+    expect(state.messages[0].complete).toBe(false)
+  })
+
+  it('marks the message complete on message_complete', () => {
+    const state = applyAll([
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' },
+      { type: 'message_complete', message_id: 'msg-1', stop_reason: 'end_turn', usage: null },
+    ])
+    expect(state.messages[0].complete).toBe(true)
+  })
+
+  it('accumulates multiple messages', () => {
+    const state = applyAll([
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' },
+      { type: 'message_complete', message_id: 'msg-1', stop_reason: 'end_turn', usage: null },
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-2' },
+    ])
+    expect(state.messages).toHaveLength(2)
+  })
+
+  it('sets status to live on message_start', () => {
+    const state = reduce(initialState, {
+      type: 'message_start',
+      role: 'assistant',
+      model: null,
+      message_id: 'msg-1',
+    })
+    expect(state.status).toBe('live')
+  })
+})
+
+// --- text block ---
+
+describe('reduce — text block', () => {
+  it('accumulates text_deltas and commits on block_close', () => {
+    const state = applyAll([
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' },
+      { type: 'block_open', block_id: '0', index: 0, block_type: 'text' },
+      { type: 'text_delta', block_id: '0', text: 'Hello ' },
+      { type: 'text_delta', block_id: '0', text: 'world' },
+      { type: 'block_close', block_id: '0' },
+    ])
+    expect(state.messages[0].blocks).toHaveLength(1)
+    expect(state.messages[0].blocks[0]).toEqual({ type: 'text', text: 'Hello world' })
+  })
+
+  it('ignores text_delta for unknown block_id', () => {
+    const state = applyAll([
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' },
+      { type: 'text_delta', block_id: 'unknown', text: 'nope' },
+    ])
+    expect(state.messages[0].blocks).toHaveLength(0)
+  })
+})
+
+// --- tool_use block ---
+
+describe('reduce — tool_use block', () => {
+  it('assembles a tool_use block from open + args_delta + close', () => {
+    const state = applyAll([
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' },
+      {
+        type: 'block_open',
+        block_id: '0',
+        index: 0,
+        block_type: 'tool_use',
+        name: 'Bash',
+        tool_use_id: 'tu-1',
+      },
+      { type: 'tool_args_delta', block_id: '0', partial_json: '{"command":"ls"}' },
+      { type: 'block_close', block_id: '0' },
+    ])
+    const block = state.messages[0].blocks[0]
+    expect(block.type).toBe('tool_use')
+    expect(block['name']).toBe('Bash')
+    expect(block['id']).toBe('tu-1')
+    expect(block['input']).toEqual({ command: 'ls' })
+  })
+
+  it('concatenates streamed partial_json fragments', () => {
+    const state = applyAll([
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' },
+      { type: 'block_open', block_id: '0', index: 0, block_type: 'tool_use', name: 'Read', tool_use_id: 'tu-2' },
+      { type: 'tool_args_delta', block_id: '0', partial_json: '{"file_path":' },
+      { type: 'tool_args_delta', block_id: '0', partial_json: '"readme.md"}' },
+      { type: 'block_close', block_id: '0' },
+    ])
+    expect(state.messages[0].blocks[0]['input']).toEqual({ file_path: 'readme.md' })
+  })
+})
+
+// --- tool_result ---
+
+describe('reduce — tool_result', () => {
+  it('flushes pending tool results as a user message on the next message_start', () => {
+    const state = applyAll([
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' },
+      { type: 'message_complete', message_id: 'msg-1', stop_reason: 'tool_use', usage: null },
+      { type: 'tool_result', tool_use_id: 'tu-1', content: 'ok', is_error: false },
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-2' },
+    ])
+    expect(state.messages).toHaveLength(3)
+    expect(state.messages[1].role).toBe('user')
+    expect(state.messages[1].complete).toBe(true)
+    expect(state.messages[1].blocks[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'tu-1', content: 'ok' })
+  })
+
+  it('flushes pending tool results on run_complete', () => {
+    const state = applyAll([
+      { type: 'tool_result', tool_use_id: 'tu-1', content: 'done', is_error: false },
+      { type: 'run_complete' },
+    ])
+    expect(state.status).toBe('complete')
+    expect(state.messages).toHaveLength(1)
+    expect(state.messages[0].role).toBe('user')
+  })
+
+  it('marks is_error=true for error results', () => {
+    const state = applyAll([
+      { type: 'tool_result', tool_use_id: 'tu-err', content: 'failed', is_error: true },
+      { type: 'run_complete' },
+    ])
+    const block = state.messages[0].blocks[0]
+    expect(block['is_error']).toBe(true)
+  })
+})
+
+// --- run_complete ---
+
+describe('reduce — run_complete', () => {
+  it('sets status to complete', () => {
+    const state = reduce(initialState, { type: 'run_complete' })
+    expect(state.status).toBe('complete')
+  })
+})
+
+// --- mergedMessages ---
+
+describe('mergedMessages', () => {
+  it('returns empty array when there are no messages', () => {
+    expect(mergedMessages(initialState)).toEqual([])
+  })
+
+  it('returns messages as-is when all are complete', () => {
+    const state = applyAll([
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' },
+      { type: 'message_complete', message_id: 'msg-1', stop_reason: 'end_turn', usage: null },
+    ])
+    expect(mergedMessages(state)).toEqual(state.messages)
+  })
+
+  it('merges open text block into the current message for live rendering', () => {
+    const state = applyAll([
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' },
+      { type: 'block_open', block_id: '0', index: 0, block_type: 'text' },
+      { type: 'text_delta', block_id: '0', text: 'streaming…' },
+      // block NOT closed — still open
+    ])
+    const msgs = mergedMessages(state)
+    expect(msgs).toHaveLength(1)
+    expect(msgs[0].blocks).toHaveLength(1)
+    expect(msgs[0].blocks[0]).toEqual({ type: 'text', text: 'streaming…' })
+    // original state unchanged
+    expect(state.messages[0].blocks).toHaveLength(0)
+  })
+
+  it('includes closed blocks before the open one', () => {
+    const state = applyAll([
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' },
+      { type: 'block_open', block_id: '0', index: 0, block_type: 'text' },
+      { type: 'text_delta', block_id: '0', text: 'done' },
+      { type: 'block_close', block_id: '0' },
+      { type: 'block_open', block_id: '1', index: 1, block_type: 'text' },
+      { type: 'text_delta', block_id: '1', text: 'live' },
+    ])
+    const msgs = mergedMessages(state)
+    expect(msgs[0].blocks).toHaveLength(2)
+    expect(msgs[0].blocks[0]).toEqual({ type: 'text', text: 'done' })
+    expect(msgs[0].blocks[1]).toEqual({ type: 'text', text: 'live' })
+  })
+})
+
+// --- full sequence sample ---
+
+describe('full event sequence', () => {
+  it('produces the expected message state for a complete assistant + tool round', () => {
+    const state = applyAll([
+      { type: 'run_init', session_id: 's1', model: 'claude-3', cwd: '/tmp', tools: [] },
+      { type: 'message_start', role: 'assistant', model: 'claude-3', message_id: 'msg-1' },
+      { type: 'block_open', block_id: '0', index: 0, block_type: 'text' },
+      { type: 'text_delta', block_id: '0', text: 'Let me check.' },
+      { type: 'block_close', block_id: '0' },
+      { type: 'block_open', block_id: '1', index: 1, block_type: 'tool_use', name: 'Bash', tool_use_id: 'tu-1' },
+      { type: 'tool_args_delta', block_id: '1', partial_json: '{"command":"pwd"}' },
+      { type: 'block_close', block_id: '1' },
+      { type: 'message_complete', message_id: 'msg-1', stop_reason: 'tool_use', usage: null },
+      { type: 'tool_result', tool_use_id: 'tu-1', content: '/home/user', is_error: false },
+      { type: 'message_start', role: 'assistant', model: 'claude-3', message_id: 'msg-2' },
+      { type: 'block_open', block_id: '0', index: 0, block_type: 'text' },
+      { type: 'text_delta', block_id: '0', text: 'Done.' },
+      { type: 'block_close', block_id: '0' },
+      { type: 'message_complete', message_id: 'msg-2', stop_reason: 'end_turn', usage: null },
+      { type: 'run_complete' },
+    ])
+
+    expect(state.status).toBe('complete')
+    expect(state.messages).toHaveLength(3)
+
+    // msg-1: assistant with text + tool_use
+    expect(state.messages[0].role).toBe('assistant')
+    expect(state.messages[0].blocks).toHaveLength(2)
+    expect(state.messages[0].blocks[0]).toEqual({ type: 'text', text: 'Let me check.' })
+    expect(state.messages[0].blocks[1].type).toBe('tool_use')
+    expect(state.messages[0].blocks[1]['name']).toBe('Bash')
+
+    // flushed user message with tool_result
+    expect(state.messages[1].role).toBe('user')
+    expect(state.messages[1].blocks[0]).toMatchObject({ type: 'tool_result', content: '/home/user' })
+
+    // msg-2: assistant conclusion
+    expect(state.messages[2].role).toBe('assistant')
+    expect(state.messages[2].blocks[0]).toEqual({ type: 'text', text: 'Done.' })
+  })
+})

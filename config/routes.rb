@@ -43,5 +43,6 @@ module Architect
     post "/runs",             to: "runs.create"
     post "/runs/:id/ingest",  to: "runs.ingest"
     get  "/runs/:id/stream",  to: "runs.stream"
+    get  "/runs/:id",         to: "runs.show"
   end
 end

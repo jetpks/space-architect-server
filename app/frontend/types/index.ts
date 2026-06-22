@@ -139,6 +139,12 @@ export type Conversation = {
   }
 }
 
+export type Run = {
+  id: number
+  status: string
+  published: boolean
+}
+
 // An access grant on a conversation: a GitHub user, or every member of a
 // GitHub organization. Serialized only to the owner.
 export type Share = {
