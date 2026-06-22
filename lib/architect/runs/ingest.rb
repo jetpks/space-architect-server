@@ -9,16 +9,19 @@ module Architect
     class Ingest
       MAXLEN = "10000"
 
-      def initialize(redis)
-        @redis = redis
+      def initialize(redis, persistor: nil)
+        @redis     = redis
+        @persistor = persistor
       end
 
       # Reads JSONL lines from input (rack.input / StringIO / any IO responding to #gets),
       # normalizes each via Architect::Normalizer, XADDs each event onto the run's Redis
-      # stream, and refreshes the TTL per XADD.
+      # stream, and refreshes the TTL per XADD.  When a persistor is provided, also creates
+      # a conversation and persists messages incrementally.
       # Returns { events: count, status: :complete|:failed|:live }.
       def call(run, input)
         key = StreamKey.for(run.id)
+        @persistor&.setup(run)
         parser = nil
         event_count = 0
         final_status = :live
@@ -32,6 +35,7 @@ module Architect
           events = parser.process(record)
           events.each do |event|
             xadd(key, event)
+            @persistor&.process(event)
             event_count += 1
             if event[:type] == :run_complete
               final_status = :complete
