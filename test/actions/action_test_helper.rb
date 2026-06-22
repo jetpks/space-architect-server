@@ -6,8 +6,10 @@ require "json"
 require "omniauth"
 
 # Test helper uses hanami/prepare (not hanami/boot), so providers don't auto-start.
-# Start :inertia here so shared_props (flash, current_user) are configured before tests.
+# Start :inertia so shared_props (flash, current_user) are configured before tests.
+# Start :redis so the ingest action can access the Redis client.
 Architect::App.start(:inertia)
+Architect::App.start(:redis)
 
 module ActionTestHelper
   def app = Architect::App
@@ -71,6 +73,18 @@ module ActionTestHelper
     )
     env["HTTP_X_INERTIA"] = "true"
     env["HTTP_X_INERTIA_VERSION"] = Architect::App["vite"].digest
+    env["HTTP_COOKIE"] = @session_cookie if @session_cookie
+    app.call(env)
+  end
+
+  def post_raw(path, body:, content_type: "application/x-ndjson")
+    env = Rack::MockRequest.env_for(
+      path,
+      "REQUEST_METHOD" => "POST",
+      "CONTENT_TYPE" => content_type,
+      "CONTENT_LENGTH" => body.bytesize.to_s,
+      input: body
+    )
     env["HTTP_COOKIE"] = @session_cookie if @session_cookie
     app.call(env)
   end

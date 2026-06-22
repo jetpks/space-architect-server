@@ -4,7 +4,7 @@ module Architect
   module Actions
     module Runs
       class Ingest < Architect::Action
-        include Architect::Deps["repos.runs_repo"]
+        include Architect::Deps["repos.runs_repo", "redis"]
 
         def handle(req, res)
           run = runs_repo.by_pk(req.params[:id].to_i)
@@ -23,7 +23,17 @@ module Architect
 
           runs_repo.update(run.id, status: 1, updated_at: Time.now) if run.pending?
 
-          render_json(res, { id: run.id, status: :live }, status: 202)
+          result = Architect::Runs::Ingest.new(redis).call(run, req.env["rack.input"])
+
+          final_status = case result[:status]
+            when :complete then 2
+            when :failed   then 3
+            else 1
+          end
+          runs_repo.update(run.id, status: final_status, updated_at: Time.now) unless final_status == 1 && run.status == :live
+
+          status_label = { 1 => :live, 2 => :complete, 3 => :failed }.fetch(final_status)
+          render_json(res, { id: run.id, status: status_label, events: result[:events] }, status: 202)
         end
       end
     end
