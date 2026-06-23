@@ -38,7 +38,7 @@ module ActionTestHelper
     app.call(env)
   end
 
-  def post(path, params: {})
+  def post(path, params: {}, bearer: nil)
     body = URI.encode_www_form(flatten_params(params))
     env = Rack::MockRequest.env_for(
       path,
@@ -47,6 +47,7 @@ module ActionTestHelper
       input: body
     )
     env["HTTP_COOKIE"] = @session_cookie if @session_cookie
+    env["HTTP_AUTHORIZATION"] = "Bearer #{bearer}" unless bearer.nil?
     app.call(env)
   end
 
@@ -77,7 +78,7 @@ module ActionTestHelper
     app.call(env)
   end
 
-  def post_raw(path, body:, content_type: "application/x-ndjson")
+  def post_raw(path, body:, content_type: "application/x-ndjson", bearer: nil)
     env = Rack::MockRequest.env_for(
       path,
       "REQUEST_METHOD" => "POST",
@@ -86,6 +87,7 @@ module ActionTestHelper
       input: body
     )
     env["HTTP_COOKIE"] = @session_cookie if @session_cookie
+    env["HTTP_AUTHORIZATION"] = "Bearer #{bearer}" unless bearer.nil?
     app.call(env)
   end
 

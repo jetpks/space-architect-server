@@ -10,7 +10,7 @@ module Architect
           run = runs_repo.by_pk(req.params[:id].to_i)
           halt_not_found(res) unless run
 
-          user = current_user(req)
+          user = authenticated_user(req)
           unless user
             res.content_type = JSON_CONTENT_TYPE
             halt 401, JSON.generate(error: "Sign in required.")
@@ -35,6 +35,12 @@ module Architect
 
           status_label = { 1 => :live, 2 => :complete, 3 => :failed }.fetch(final_status)
           render_json(res, { id: run.id, status: status_label, events: result[:events] }, status: 202)
+        end
+
+        private
+
+        def verify_csrf_token?(req, *)
+          token_user(req) ? false : super
         end
       end
     end

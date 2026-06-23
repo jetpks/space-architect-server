@@ -30,3 +30,14 @@ bundle exec rake test  # Ruby suite
 npm test               # Vitest (TypeScript/component tests)
 npm run check          # TypeScript type check
 ```
+
+## Ingest Token Auth
+
+Machine pushes (e.g. from the CLI dispatch harness) authenticate via a shared secret:
+
+| Env var          | Description                                      |
+|------------------|--------------------------------------------------|
+| `INGEST_TOKEN`   | Secret bearer token for `POST /runs` and `POST /runs/:id/ingest` |
+| `INGEST_USER_ID` | Integer user ID that ingested runs are owned by  |
+
+When both are set, requests carrying `Authorization: Bearer <INGEST_TOKEN>` are authenticated as the configured user and bypass CSRF (machine pushes carry no session cookie). Browser/cookie requests are unaffected and continue to enforce CSRF normally.

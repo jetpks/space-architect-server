@@ -10,7 +10,7 @@ module Architect
   class Action < Hanami::Action
     include Dry::Monads[:result]
     include InertiaHanami::Action
-    include Architect::Deps["repos.users_repo"]
+    include Architect::Deps["repos.users_repo", "settings"]
 
     private
 
@@ -21,6 +21,32 @@ module Architect
     def current_user(req)
       return nil unless (uid = req.session[:user_id])
       users_repo.by_pk(uid)
+    end
+
+    # Bearer-token lookup. Returns a User only when ALL hold:
+    #   - settings.ingest_token is configured and non-empty
+    #   - request carries Authorization: Bearer <t>
+    #   - <t> constant-time-equals the configured token
+    #   - settings.ingest_user_id resolves to a real user
+    # Nil/empty token can NEVER match — guarded explicitly before secure_compare.
+    def token_user(req)
+      token = settings.ingest_token
+      return nil if token.nil? || token.empty?
+
+      auth = req.env["HTTP_AUTHORIZATION"].to_s
+      return nil unless auth.start_with?("Bearer ")
+
+      bearer = auth[7..]
+      return nil unless ::Rack::Utils.secure_compare(token, bearer)
+
+      uid = settings.ingest_user_id
+      return nil if uid.nil?
+
+      users_repo.by_pk(uid)
+    end
+
+    def authenticated_user(req)
+      current_user(req) || token_user(req)
     end
 
     def render_json(res, data, status: 200)

@@ -7,7 +7,7 @@ module Architect
         include Architect::Deps["repos.runs_repo"]
 
         def handle(req, res)
-          user = current_user(req)
+          user = authenticated_user(req)
           unless user
             res.content_type = JSON_CONTENT_TYPE
             halt 401, JSON.generate(error: "Sign in required.")
@@ -17,6 +17,12 @@ module Architect
           run = runs_repo.create(user_id: user.id, status: 0, created_at: now, updated_at: now)
 
           render_json(res, { id: run.id, status: :pending }, status: 201)
+        end
+
+        private
+
+        def verify_csrf_token?(req, *)
+          token_user(req) ? false : super
         end
       end
     end
