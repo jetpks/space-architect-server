@@ -317,6 +317,39 @@ describe('run_complete — stops further event processing', () => {
   })
 })
 
+describe('numeric id comparison — multi-digit seq', () => {
+  it('applies a forward event when seq crosses a digit boundary (0-9 -> 0-10)', () => {
+    const state = applyWithIds([
+      [{ type: 'run_init' }, '0-9'],
+      [{ type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' }, '0-10'],
+    ])
+    expect(state.lastAppliedId).toBe('0-10')
+    expect(state.gapDetected).toBe(false)
+    expect(state.messages).toHaveLength(1)
+  })
+
+  it('skips a duplicate/backward id and sets gapDetected (0-9 received after 0-10)', () => {
+    const state = applyWithIds([
+      [{ type: 'run_init' }, '0-9'],
+      [{ type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' }, '0-10'],
+      [{ type: 'message_start', role: 'assistant', model: null, message_id: 'msg-dup' }, '0-9'],
+    ])
+    expect(state.gapDetected).toBe(true)
+    expect(state.messages).toHaveLength(1)
+    expect(state.lastAppliedId).toBe('0-10')
+  })
+
+  it('applies a forward event when same-ms seq crosses digit boundary (…-9 -> …-10)', () => {
+    const state = applyWithIds([
+      [{ type: 'run_init' }, '1718000000000-9'],
+      [{ type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' }, '1718000000000-10'],
+    ])
+    expect(state.lastAppliedId).toBe('1718000000000-10')
+    expect(state.gapDetected).toBe(false)
+    expect(state.messages).toHaveLength(1)
+  })
+})
+
 describe('gap detection', () => {
   it('flags gapDetected when a stale id is received (id skipped backward)', () => {
     // Apply events up to "500-0", then receive an older event "200-0" — indicates
