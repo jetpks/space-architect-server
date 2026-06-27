@@ -40,7 +40,7 @@ module Architect
         private
 
         def verify_csrf_token?(req, *)
-          token_user(req) ? false : super
+          bearer_request?(req) ? false : super
         end
       end
     end
