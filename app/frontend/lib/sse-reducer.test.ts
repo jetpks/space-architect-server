@@ -3,7 +3,12 @@ import { initialState, mergedMessages, reduce } from '@/lib/sse-reducer'
 import type { SSEEvent, SSEState } from '@/lib/sse-reducer'
 
 function applyAll(events: SSEEvent[]): SSEState {
-  return events.reduce(reduce, initialState)
+  return events.reduce((s, ev) => reduce(s, ev), initialState)
+}
+
+// Helper: apply events each with an explicit SSE frame id.
+function applyWithIds(pairs: [SSEEvent, string][]): SSEState {
+  return pairs.reduce((s, [ev, id]) => reduce(s, ev, id), initialState)
 }
 
 // --- run_init ---
@@ -250,5 +255,86 @@ describe('full event sequence', () => {
     // msg-2: assistant conclusion
     expect(state.messages[2].role).toBe('assistant')
     expect(state.messages[2].blocks[0]).toEqual({ type: 'text', text: 'Done.' })
+  })
+})
+
+// --- reconnect / gap detection ---
+
+describe('reconnect — no duplicate on replay', () => {
+  it('skips an event whose SSE id was already applied (dedup)', () => {
+    // Apply a message_start with id "100-0", then "replay" the same id on reconnect.
+    const after1 = reduce(
+      initialState,
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' },
+      '100-0',
+    )
+    expect(after1.messages).toHaveLength(1)
+    expect(after1.lastAppliedId).toBe('100-0')
+
+    // Simulate reconnect: server mistakenly replays the same event with the same id.
+    const after2 = reduce(
+      after1,
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' },
+      '100-0',
+    )
+    // Must not add a second message — dedup skipped it.
+    expect(after2.messages).toHaveLength(1)
+    expect(after2.gapDetected).toBe(true)
+  })
+
+  it('applies new events normally after a reconnect with advancing ids', () => {
+    const s1 = reduce(
+      initialState,
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' },
+      '100-0',
+    )
+    // Reconnect resumes from "(100-0" — server sends next event with strictly higher id.
+    const s2 = reduce(
+      s1,
+      { type: 'block_open', block_id: '0', index: 0, block_type: 'text' },
+      '200-0',
+    )
+    const s3 = reduce(s2, { type: 'text_delta', block_id: '0', text: 'resumed' }, '300-0')
+    expect(s3.gapDetected).toBe(false)
+    expect(s3.lastAppliedId).toBe('300-0')
+    // Open block contains the delta — no duplication.
+    expect(Object.values(s3.openBlocks)[0]?.text).toBe('resumed')
+  })
+})
+
+describe('run_complete — stops further event processing', () => {
+  it('ignores events received after run_complete', () => {
+    const after = applyAll([
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' },
+      { type: 'run_complete' },
+      // These arrive after complete (e.g. reconnect that shouldn't happen).
+      { type: 'message_start', role: 'assistant', model: null, message_id: 'msg-2' },
+      { type: 'text_delta', block_id: '0', text: 'ghost' },
+    ])
+    expect(after.status).toBe('complete')
+    // Only the message from before run_complete is present.
+    expect(after.messages).toHaveLength(1)
+  })
+})
+
+describe('gap detection', () => {
+  it('flags gapDetected when a stale id is received (id skipped backward)', () => {
+    // Apply events up to "500-0", then receive an older event "200-0" — indicates
+    // the server resumed from the wrong position and an id was skipped.
+    const s1 = applyWithIds([
+      [{ type: 'message_start', role: 'assistant', model: null, message_id: 'msg-1' }, '100-0'],
+      [{ type: 'block_open', block_id: '0', index: 0, block_type: 'text' }, '200-0'],
+      [{ type: 'text_delta', block_id: '0', text: 'hello' }, '300-0'],
+      [{ type: 'block_close', block_id: '0' }, '400-0'],
+      [{ type: 'message_complete', message_id: 'msg-1', stop_reason: 'end_turn', usage: null }, '500-0'],
+    ])
+    expect(s1.gapDetected).toBe(false)
+    expect(s1.lastAppliedId).toBe('500-0')
+
+    // Receive stale event with id "200-0" (already applied).
+    const s2 = reduce(s1, { type: 'run_init' }, '200-0')
+    expect(s2.gapDetected).toBe(true)
+    // State is otherwise unchanged.
+    expect(s2.messages).toHaveLength(1)
   })
 })

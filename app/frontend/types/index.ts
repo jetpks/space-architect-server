@@ -145,6 +145,13 @@ export type Run = {
   published: boolean
 }
 
+export type RunListItem = {
+  id: number
+  status: string
+  published: boolean
+  created_at: string
+}
+
 // An access grant on a conversation: a GitHub user, or every member of a
 // GitHub organization. Serialized only to the owner.
 export type Share = {

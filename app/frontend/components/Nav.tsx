@@ -26,6 +26,10 @@ export default function Nav() {
         </Link>
 
         <nav className="flex items-center gap-3">
+          <Button asChild variant="ghost" size="sm">
+            <Link href="/runs">Runs</Link>
+          </Button>
+
           {current_user ? (
             <>
               <Button asChild variant="ghost" size="sm">
