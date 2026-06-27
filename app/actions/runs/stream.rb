@@ -49,9 +49,14 @@ module Architect
                 end
               end
 
-              # DB fallback: Redis stream expired, run is complete, conversation was persisted
-              if !done && run.complete? && run.conversation_id
-                done = db_replay(stream, messages_repo.for_conversation(run.conversation_id))
+              # DB fallback: Redis stream expired, run is terminal (complete or failed)
+              if !done && (run.complete? || run.failed?)
+                if run.conversation_id
+                  done = db_replay(stream, messages_repo.for_conversation(run.conversation_id))
+                else
+                  stream << sse_format("0-1", ["type", "run_complete", "data", JSON.generate(type: "run_complete")])
+                  done = true
+                end
               end
 
               unless done
