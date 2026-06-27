@@ -34,6 +34,17 @@ module Architect
         runs.where(expr).to_a
       end
 
+      # Index scope: published ∪ owned-by-user, newest first.
+      # Anonymous (user nil) → published only.
+      def list_visible_to(user)
+        if user.nil?
+          return runs.where(published: true).order(Sequel.desc(:created_at)).to_a
+        end
+
+        expr = Sequel.expr(published: true) | Sequel.expr(user_id: user.id)
+        runs.where(expr).order(Sequel.desc(:created_at)).to_a
+      end
+
       def for_show(id)
         runs.by_pk(id).combine(:user).one
       end
