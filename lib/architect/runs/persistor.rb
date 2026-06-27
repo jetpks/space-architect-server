@@ -117,6 +117,9 @@ module Architect
 
       def write_tool_result(event)
         return unless @conversation_id
+        # In real streams, tool_result fires before message_complete for the same turn.
+        # Flush the pending assistant message first so positions are ordered correctly.
+        flush_message
         @messages_repo.create(
           conversation_id: @conversation_id,
           role:            "user",
