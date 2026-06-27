@@ -293,6 +293,128 @@ class RunsActionTest < Minitest::Test
     end
   end
 
+  # Characterization: resume at the boundary — Last-Event-ID equals the last entry in
+  # the stream, so XRANGE returns empty; the next XADD is delivered via live fanout
+  # with no gap and no duplicate. Already correct on base.
+  def test_characterization_resume_boundary_empty_backlog_live_delivers_next
+    sign_in(@owner)
+    run = Factory[:run, user_id: @owner.id, status: 1]
+
+    Sync do
+      redis_client = Async::Redis::Client.new(redis_endpoint)
+      key = Architect::Runs::StreamKey.for(run.id)
+      redis_client.del(key)
+
+      # Seed one entry; the client will reconnect from its id.
+      seed_id = redis_client.xadd(key, "*", "type", "text_delta", "data", '{"seq":0}')
+
+      _, _, body = get_stream("/runs/#{run.id}/stream",
+                              extra_env: { "HTTP_LAST_EVENT_ID" => seed_id })
+      chunks = []
+      mock_stream = MockStream.new(chunks)
+
+      body_task = Async do
+        begin
+          body.call(mock_stream)
+        rescue
+        end
+      end
+
+      # Let XREAD BLOCK register before XADD fires.
+      sleep 0.05
+
+      # This entry is the first one AFTER the resume point — must be delivered live.
+      redis_client.xadd(key, "*", "type", "run_complete", "data", '{"type":"run_complete"}')
+
+      body_task.wait
+      text = chunks.join
+      # Seed entry (seq:0) must NOT appear — it was the resume point, not sent.
+      refute_match(/seq.*0/, text)
+      # run_complete must appear.
+      assert_match "run_complete", text
+    ensure
+      redis_client&.close
+      Architect::Runs::StreamFanout.stop(run.id)
+    end
+  end
+
+  # Characterization: reconnect with overlapping live writes — entries XADD'd between
+  # subscribe and XRANGE replay cleanly from backlog; the live-dedup guard
+  # (stream.rb: `next if last_id && entry_id <= last_id`) prevents double-delivery.
+  # Already correct on base.
+  def test_characterization_resume_overlapping_live_write_no_gap_no_duplicate
+    sign_in(@owner)
+    run = Factory[:run, user_id: @owner.id, status: 1]
+
+    Sync do
+      redis_client = Async::Redis::Client.new(redis_endpoint)
+      key = Architect::Runs::StreamKey.for(run.id)
+      redis_client.del(key)
+
+      first_id = redis_client.xadd(key, "*", "type", "text_delta", "data", '{"seq":1}')
+      _         = redis_client.xadd(key, "*", "type", "text_delta", "data", '{"seq":2}')
+      _         = redis_client.xadd(key, "*", "type", "run_complete", "data", '{"type":"run_complete"}')
+
+      # Resume from first_id; seq:2 and run_complete come from backlog.
+      _, _, body = get_stream("/runs/#{run.id}/stream",
+                              extra_env: { "HTTP_LAST_EVENT_ID" => first_id })
+      chunks = collect_sse_chunks(body, timeout: 5)
+
+      text = chunks.join
+      # seq:1 was the resume point — must not appear.
+      refute_match(/seq.*1/, text)
+      # seq:2 must appear exactly once.
+      occurrences = text.scan("seq").length
+      assert_equal 1, occurrences, "seq:2 must appear exactly once (no duplicate from live overlap)"
+      assert_match "run_complete", text
+    ensure
+      redis_client&.close
+      Architect::Runs::StreamFanout.stop(run.id)
+    end
+  end
+
+  # Characterization: disconnect teardown — the ensure block always unsubscribes the
+  # queue and closes the stream, even when the fanout task is mid-XREAD BLOCK. The
+  # per-run fiber is cancelled when the last subscriber leaves. Already correct on base.
+  def test_characterization_disconnect_teardown_stops_fanout_task
+    sign_in(@owner)
+    run = Factory[:run, user_id: @owner.id, status: 1]
+
+    Sync do
+      redis_client = Async::Redis::Client.new(redis_endpoint)
+      key = Architect::Runs::StreamKey.for(run.id)
+      redis_client.del(key)
+
+      # Stream has no entries yet; body proc will block on fanout.
+      _, _, body = get_stream("/runs/#{run.id}/stream")
+      chunks = []
+      closed_with_error = false
+      mock_stream = Class.new do
+        define_method(:<<) { |_| }
+        define_method(:close) { |err| closed_with_error = !err.nil? }
+      end.new
+
+      fanout = Architect::Runs::StreamFanout.for(run.id, redis_client)
+
+      body_task = Async do
+        body.call(mock_stream)
+      end
+
+      # Cancel the body task (simulates client disconnect).
+      sleep 0.05
+      body_task.stop
+      body_task.wait rescue nil
+
+      # After disconnect, the fanout task must be stopped (no alive task).
+      Async::Task.current.yield
+      task = fanout.instance_variable_get(:@task)
+      assert task.nil? || !task.alive?, "Fanout task must be stopped after last subscriber disconnects"
+    ensure
+      redis_client&.close
+      Architect::Runs::StreamFanout.stop(run.id)
+    end
+  end
+
   def test_stream_db_fallback_replays_messages_when_redis_expired
     sign_in(@owner)
     conversations_repo = Architect::App["repos.conversations_repo"]

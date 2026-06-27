@@ -31,6 +31,10 @@ export type SSEState = {
   // on the next message_start or run_complete.
   pendingUserBlocks: ToolResultBlock[]
   status: 'pending' | 'live' | 'complete'
+  // Last SSE `id:` frame field applied — used for reconnect dedup and gap detection.
+  lastAppliedId: string | null
+  // True when a stale or out-of-order SSE id was received (id <= lastAppliedId).
+  gapDetected: boolean
 }
 
 export const initialState: SSEState = {
@@ -38,9 +42,25 @@ export const initialState: SSEState = {
   openBlocks: {},
   pendingUserBlocks: [],
   status: 'pending',
+  lastAppliedId: null,
+  gapDetected: false,
 }
 
-export function reduce(state: SSEState, event: SSEEvent): SSEState {
+// sseId: the SSE frame `id:` field from MessageEvent.lastEventId, if present.
+export function reduce(state: SSEState, event: SSEEvent, sseId?: string): SSEState {
+  // Once complete, ignore further events — the stream is closed and won't reconnect.
+  if (state.status === 'complete') return state
+
+  // Dedup: skip events already applied; flag stale delivery so callers can react.
+  if (sseId && state.lastAppliedId !== null && sseId <= state.lastAppliedId) {
+    return { ...state, gapDetected: true }
+  }
+
+  const next = applyEvent(state, event)
+  return sseId ? { ...next, lastAppliedId: sseId } : next
+}
+
+function applyEvent(state: SSEState, event: SSEEvent): SSEState {
   switch (event.type) {
     case 'run_init':
       return { ...state, status: 'live' }
