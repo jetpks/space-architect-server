@@ -77,6 +77,10 @@ module Architect
     end
 
     # redirect_back with flash: uses Referer or fallback URL.
+    def bearer_request?(req)
+      req.env["HTTP_AUTHORIZATION"].to_s.start_with?("Bearer ")
+    end
+
     def redirect_back_with_flash(req, res, fallback:, notice: nil, alert: nil)
       to = req.env["HTTP_REFERER"].to_s
       to = fallback if to.empty?
