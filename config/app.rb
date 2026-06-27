@@ -33,6 +33,26 @@ module Architect
       end
     end
 
+    # Prevents Hanami::Router#_params (hanami-router 2.3.1 lib/hanami/router.rb:991-993)
+    # from draining rack.input before the ingest action reads it. _params does
+    # rewind→read→rewind on rack.input when ROUTER_PARSED_BODY is absent;
+    # Protocol::Rack::Input#rewind is a no-op on the one-shot Fixed body, so the
+    # body is consumed and the action's input.gets returns nil → 0 events.
+    # Setting ROUTER_PARSED_BODY here short-circuits _params for this route only,
+    # leaving rack.input untouched for incremental streaming XADD.
+    IngestBodyPassthrough = Class.new do
+      INGEST_ROUTE = %r{\A/runs/\d+/ingest\z}
+
+      def initialize(app) = @app = app
+
+      def call(env)
+        if env["REQUEST_METHOD"] == "POST" && INGEST_ROUTE.match?(env["PATH_INFO"])
+          env[Hanami::Router::ROUTER_PARSED_BODY] ||= {}
+        end
+        @app.call(env)
+      end
+    end
+
     config.actions.sessions = :cookie, {
       key: "_architect_session",
       secret: settings.session_secret
@@ -79,6 +99,7 @@ module Architect
     config.actions.content_security_policy[:form_action] += " https://github.com"
 
     config.middleware.use HostRedirect
+    config.middleware.use IngestBodyPassthrough
 
     # Dev-only: the Vite dev server (port 3036) serves ES modules cross-origin and injects an
     # inline React-refresh preamble — both blocked by the default `script-src 'self'` CSP, which
