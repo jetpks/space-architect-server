@@ -107,6 +107,34 @@ class PersistorTest < Minitest::Test
     assert_equal 1, msgs[1].position
   end
 
+  def test_tool_result_interleaved_before_message_complete_preserves_order
+    run = Factory[:run, user_id: @user.id]
+    @persistor.setup(run)
+
+    # Real Claude Code fixture order: tool_result fires BEFORE message_complete for the
+    # same assistant turn. The assistant message must land at position 0, tool_result at 1.
+    [
+      { type: :message_start,    role: "assistant", model: "m" },
+      { type: :block_open,       block_id: "0", index: 0, block_type: :text },
+      { type: :text_delta,       block_id: "0", text: "using tool" },
+      { type: :block_close,      block_id: "0" },
+      { type: :block_open,       block_id: "1", index: 1, block_type: :tool_use, name: "Bash", tool_use_id: "tu_1" },
+      { type: :tool_args_delta,  block_id: "1", partial_json: '{"cmd":"ls"}' },
+      { type: :block_close,      block_id: "1" },
+      { type: :tool_result,      tool_use_id: "tu_1", content: "file.rb", is_error: false },
+      { type: :message_complete, message_id: "m1", stop_reason: :tool_use }
+    ].each { |e| @persistor.process(e) }
+
+    msgs = @messages_repo.for_conversation(@persistor.conversation_id)
+    assert_equal 2, msgs.size
+    assert_equal "assistant", msgs[0].role, "assistant turn must precede tool_result"
+    assert_equal "user",      msgs[1].role
+    assert_equal 0, msgs[0].position
+    assert_equal 1, msgs[1].position
+    assert msgs[0].content.any? { |b| b["type"] == "tool_use" }
+    assert msgs[1].content.any? { |b| b["type"] == "tool_result" }
+  end
+
   def test_run_init_and_run_complete_events_are_ignored
     run = Factory[:run, user_id: @user.id]
     @persistor.setup(run)
