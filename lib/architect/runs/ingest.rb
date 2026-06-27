@@ -25,6 +25,7 @@ module Architect
         parser = nil
         event_count = 0
         final_status = :live
+        terminal_emitted = false
 
         while (line = input.gets)
           line = line.strip
@@ -39,14 +40,21 @@ module Architect
             event_count += 1
             if event[:type] == :run_complete
               final_status = :complete
+              terminal_emitted = true
             end
           end
 
           break if final_status == :complete
         end
 
+        xadd(key, { type: :run_complete }) unless terminal_emitted
         { events: event_count, status: final_status }
       rescue => e
+        begin
+          xadd(key, { type: :run_complete }) unless terminal_emitted
+        rescue
+          nil
+        end
         { events: event_count, status: :failed, error: e.message }
       end
 
