@@ -147,13 +147,41 @@ class RunsTokenAuthTest < Minitest::Test
     end
   end
 
+  # R5 fix: wrong bearer → CSRF exempted on PRESENCE (not validity).
+  # Was assert (true) on base 06fa13d — that was the bug. Now refute (false).
   def test_csrf_not_exempt_for_wrong_bearer
-    # Wrong bearer → token_user returns nil → verify_csrf_token? falls back to true
     with_token_settings do
       action = Architect::Actions::Runs::Create.new
       req = make_post_request(bearer: "wrong-token")
-      assert action.send(:verify_csrf_token?, req, nil),
-        "wrong bearer must not bypass CSRF"
+      refute action.send(:verify_csrf_token?, req, nil),
+        "wrong bearer must be CSRF-exempt for Create (bearer presence, not validity)"
+    end
+  end
+
+  # --- Ingest CSRF seam tests (R5: bearer presence exempts CSRF) ---
+
+  def test_csrf_required_for_cookie_post_ingest
+    action = Architect::Actions::Runs::Ingest.new
+    req = make_post_request
+    assert action.send(:verify_csrf_token?, req, nil),
+      "cookie/session POST to Ingest must have CSRF enforcement (verify_csrf_token? must return true)"
+  end
+
+  def test_csrf_exempt_for_valid_bearer_post_ingest
+    with_token_settings do
+      action = Architect::Actions::Runs::Ingest.new
+      req = make_post_request(bearer: TOKEN)
+      refute action.send(:verify_csrf_token?, req, nil),
+        "valid bearer POST to Ingest must be CSRF-exempt (verify_csrf_token? must return false)"
+    end
+  end
+
+  def test_csrf_not_exempt_for_wrong_bearer_ingest
+    with_token_settings do
+      action = Architect::Actions::Runs::Ingest.new
+      req = make_post_request(bearer: "wrong-token")
+      refute action.send(:verify_csrf_token?, req, nil),
+        "wrong bearer must be CSRF-exempt for Ingest (bearer presence, not validity)"
     end
   end
 end
