@@ -40,6 +40,7 @@ module Architect
     patch "/messages/:id/publish", to: "messages.publish"
 
     # Runs (live streaming — skeleton routes, ingest/stream bodies filled in I04/I05)
+    get  "/runs",             to: "runs.index"
     post "/runs",             to: "runs.create"
     post "/runs/:id/ingest",  to: "runs.ingest"
     get  "/runs/:id/stream",  to: "runs.stream"
