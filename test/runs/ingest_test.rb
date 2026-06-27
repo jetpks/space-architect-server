@@ -172,4 +172,61 @@ class IngestTest < Minitest::Test
       assert result[:events] > 0
     end
   end
+
+  # AC-3: INGEST SELF-TERMINATES — decisive fail-on-base tests
+
+  def test_raising_io_leaves_terminal_run_complete_in_stream
+    run = Factory[:run, user_id: @user.id, status: 0]
+    with_redis do |redis|
+      key = Architect::Runs::StreamKey.for(run.id)
+      redis.del(key)
+
+      # IO yields one valid init line then raises on the second #gets call
+      calls = 0
+      io = Object.new
+      io.define_singleton_method(:gets) do
+        calls += 1
+        raise "simulated read error" if calls > 1
+        "{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"/t\",\"session_id\":\"s\",\"tools\":[],\"model\":\"m\"}\n"
+      end
+
+      result = Architect::Runs::Ingest.new(redis).call(run, io)
+      assert_equal :failed, result[:status], "rescue path must return :failed"
+
+      entries = redis.xrange(key, "-", "+")
+      refute_empty entries, "stream must have entries after raising IO"
+      last_type = entries.last[1][1]
+      assert_equal "run_complete", last_type,
+        "stream must end with run_complete terminal frame on rescue path (AC-3)"
+    end
+  end
+
+  def test_eof_without_run_complete_leaves_terminal_frame_in_stream
+    run = Factory[:run, user_id: @user.id, status: 0]
+    with_redis do |redis|
+      key = Architect::Runs::StreamKey.for(run.id)
+      redis.del(key)
+
+      # MINIMAL_JSONL produces only run_init — no run_complete line
+      Architect::Runs::Ingest.new(redis).call(run, StringIO.new(MINIMAL_JSONL))
+
+      entries = redis.xrange(key, "-", "+")
+      refute_empty entries
+      last_type = entries.last[1][1]
+      assert_equal "run_complete", last_type,
+        "stream must end with run_complete even when input ends without one (AC-3)"
+    end
+  end
+
+  def test_complete_run_does_not_double_emit_run_complete
+    run = Factory[:run, user_id: @user.id, status: 0]
+    with_redis do |redis|
+      key = Architect::Runs::StreamKey.for(run.id)
+      redis.del(key)
+      Architect::Runs::Ingest.new(redis).call(run, StringIO.new(FIXTURE))
+      entries = redis.xrange(key, "-", "+")
+      complete_count = entries.count { |e| e[1][1] == "run_complete" }
+      assert_equal 1, complete_count, "must have exactly one run_complete frame"
+    end
+  end
 end
