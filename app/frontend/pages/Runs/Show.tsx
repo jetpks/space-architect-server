@@ -27,18 +27,31 @@ export default function Show({ run }: Props) {
   const [state, setState] = useState(initialState)
 
   useEffect(() => {
+    let done = false
     const es = new EventSource(`/runs/${run.id}/stream`)
+
     es.onmessage = (e: MessageEvent) => {
       try {
         const event = JSON.parse(e.data as string) as SSEEvent
-        setState((prev) => reduce(prev, event))
+        setState((prev) => reduce(prev, event, e.lastEventId || undefined))
+        if (event.type === 'run_complete' && !done) {
+          done = true
+          es.close()
+        }
       } catch {
         // ignore malformed events
       }
     }
-    // Close on error to prevent reconnect — the stream terminates after run_complete.
-    es.onerror = () => es.close()
-    return () => es.close()
+
+    // Allow auto-reconnect on transient errors; only force-close once run_complete seen.
+    es.onerror = () => {
+      if (done) es.close()
+    }
+
+    return () => {
+      done = true
+      es.close()
+    }
   }, [run.id])
 
   const messages = mergedMessages(state)

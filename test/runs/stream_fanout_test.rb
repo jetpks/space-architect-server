@@ -178,6 +178,25 @@ class StreamFanoutTest < Minitest::Test
     end
   end
 
+  # Characterization: double-unsubscribe is safe — Array#delete is a no-op on a
+  # missing element and @task&.stop is safe on nil. Already correct on base.
+  def test_characterization_double_unsubscribe_does_not_raise
+    run = Factory[:run, user_id: @user.id, status: 0]
+    key = Architect::Runs::StreamKey.for(run.id)
+
+    with_two_redis_clients do |fanout_redis, _test_redis|
+      fanout = Architect::Runs::StreamFanout.for(run.id, fanout_redis)
+      queue = fanout.subscribe
+
+      fanout.unsubscribe(queue)
+      # Second unsubscribe on the same queue must not raise.
+      fanout.unsubscribe(queue)
+      assert true, "double unsubscribe must not raise"
+    ensure
+      Architect::Runs::StreamFanout.stop(run.id)
+    end
+  end
+
   def test_for_returns_same_instance_for_same_run_id
     run = Factory[:run, user_id: @user.id, status: 0]
 
