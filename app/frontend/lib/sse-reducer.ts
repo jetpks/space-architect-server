@@ -52,7 +52,7 @@ export function reduce(state: SSEState, event: SSEEvent, sseId?: string): SSESta
   if (state.status === 'complete') return state
 
   // Dedup: skip events already applied; flag stale delivery so callers can react.
-  if (sseId && state.lastAppliedId !== null && sseId <= state.lastAppliedId) {
+  if (sseId && state.lastAppliedId !== null && compareId(sseId, state.lastAppliedId) <= 0) {
     return { ...state, gapDetected: true }
   }
 
@@ -183,6 +183,13 @@ function pushBlock(messages: LiveMessage[], block: Block): LiveMessage[] {
   const last = msgs[msgs.length - 1]
   msgs[msgs.length - 1] = { ...last, blocks: [...last.blocks, block] }
   return msgs
+}
+
+// Compare Redis stream ids "<ms>-<seq>" numerically (ms first, then seq).
+function compareId(a: string, b: string): number {
+  const [ams, aseq] = a.split('-').map(Number)
+  const [bms, bseq] = b.split('-').map(Number)
+  return ams !== bms ? ams - bms : aseq - bseq
 }
 
 function tryParseJson(s: string): unknown {
